@@ -1,0 +1,258 @@
+name: Vizy Client v2
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.14' }
+      - name: Buat source
+        run: |
+          J=src/main/java/vizy/client
+          R=src/main/resources
+          mkdir -p $J/mixin $R/assets/vizyclient/lang $R/assets/vizyclient/textures
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { maven { url 'https://maven.fabricmc.net/' }; gradlePluginPortal() } }
+          rootProject.name = 'vizy-client'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'fabric-loom' version '1.11-SNAPSHOT' }
+          version = '2.0.0'
+          dependencies {
+            minecraft 'com.mojang:minecraft:1.21.10'
+            mappings loom.officialMojangMappings()
+            modImplementation 'net.fabricmc:fabric-loader:0.17.3'
+            modImplementation 'net.fabricmc.fabric-api:fabric-api:0.138.3+1.21.10'
+          }
+          tasks.withType(JavaCompile).configureEach { options.release = 21 }
+          EOF
+
+          cat > $R/fabric.mod.json <<'EOF'
+          {"schemaVersion":1,"id":"vizyclient","version":"2.0.0","name":"Vizy Client","environment":"client",
+           "entrypoints":{"client":["vizy.client.Main"]},"mixins":["vizyclient.mixins.json"],
+           "depends":{"minecraft":"1.21.10","fabric-api":"*"}}
+          EOF
+
+          cat > $R/vizyclient.mixins.json <<'EOF'
+          {"required":true,"package":"vizy.client.mixin","compatibilityLevel":"JAVA_21","client":["HideBodyMixin"],"injectors":{"defaultRequire":1}}
+          EOF
+
+          cat > $R/assets/vizyclient/lang/en_us.json <<'EOF'
+          {"key.vizyclient.menu":"Menu Roblox Avatar","key.category.vizyclient.main":"Vizy Client"}
+          EOF
+
+          cat > $J/Config.java <<'EOF'
+          package vizy.client;
+          import com.google.gson.Gson;
+          import net.fabricmc.loader.api.FabricLoader;
+          import java.nio.file.*;
+
+          public class Config {
+            public boolean enabled = true;
+            public boolean[] show = {true, true, true, true, true, true};
+            public int[] color = {0x1B1B1F, 0x1B1B1F, 0x1B1B1F, 0x1B1B1F, 0x1B1B1F, 0x1B1B1F};
+            public static Config I = load();
+            static Path path() { return FabricLoader.getInstance().getConfigDir().resolve("vizyclient.json"); }
+            static Config load() {
+              try {
+                Config c = new Gson().fromJson(Files.readString(path()), Config.class);
+                if (c != null) return c;
+              } catch (Exception ignored) {}
+              return new Config();
+            }
+            public static void save() {
+              try { Files.writeString(path(), new Gson().toJson(I)); } catch (Exception ignored) {}
+            }
+          }
+          EOF
+
+          cat > $J/Main.java <<'EOF'
+          package vizy.client;
+          import com.mojang.blaze3d.platform.InputConstants;
+          import net.fabricmc.api.ClientModInitializer;
+          import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+          import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+          import net.fabricmc.fabric.api.client.rendering.v1.LivingEntityFeatureRendererRegistrationCallback;
+          import net.minecraft.client.KeyMapping;
+          import net.minecraft.client.renderer.entity.RenderLayerParent;
+          import net.minecraft.client.renderer.entity.player.AvatarRenderer;
+          import net.minecraft.client.renderer.entity.state.AvatarRenderState;
+          import net.minecraft.client.model.PlayerModel;
+          import net.minecraft.resources.ResourceLocation;
+          import org.lwjgl.glfw.GLFW;
+
+          public class Main implements ClientModInitializer {
+            @SuppressWarnings("unchecked")
+            public void onInitializeClient() {
+              KeyMapping.Category cat = KeyMapping.Category.register(ResourceLocation.fromNamespaceAndPath("vizyclient", "main"));
+              KeyMapping key = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                  "key.vizyclient.menu", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, cat));
+              ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+                while (key.consumeClick()) mc.setScreen(new Menu());
+              });
+              LivingEntityFeatureRendererRegistrationCallback.EVENT.register((type, renderer, helper, ctx) -> {
+                if (renderer instanceof AvatarRenderer<?> r)
+                  helper.register(new RobloxLayer((RenderLayerParent<AvatarRenderState, PlayerModel>) (Object) r));
+              });
+            }
+          }
+          EOF
+
+          cat > $J/RobloxLayer.java <<'EOF'
+          package vizy.client;
+          import com.mojang.blaze3d.vertex.*;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.model.PlayerModel;
+          import net.minecraft.client.model.geom.ModelPart;
+          import net.minecraft.client.renderer.RenderType;
+          import net.minecraft.client.renderer.SubmitNodeCollector;
+          import net.minecraft.client.renderer.entity.RenderLayerParent;
+          import net.minecraft.client.renderer.entity.layers.RenderLayer;
+          import net.minecraft.client.renderer.entity.state.AvatarRenderState;
+          import net.minecraft.client.renderer.texture.OverlayTexture;
+          import net.minecraft.resources.ResourceLocation;
+
+          public class RobloxLayer extends RenderLayer<AvatarRenderState, PlayerModel> {
+            static final ResourceLocation WHITE = ResourceLocation.fromNamespaceAndPath("vizyclient", "textures/white.png");
+            // x1,y1,z1,x2,y2,z2 : kepala, badan, tangan kanan, tangan kiri, kaki kanan, kaki kiri
+            static final float[][] BOX = {
+              {-4,-8,-4,4,0,4}, {-4,0,-2,4,12,2}, {-3,-2,-2,1,10,2},
+              {-1,-2,-2,3,10,2}, {-2,0,-2,2,12,2}, {-2,0,-2,2,12,2}};
+
+            public RobloxLayer(RenderLayerParent<AvatarRenderState, PlayerModel> parent) { super(parent); }
+
+            public static boolean active(int id) {
+              var p = Minecraft.getInstance().player;
+              return Config.I.enabled && p != null && p.getId() == id;
+            }
+
+            @Override
+            public void submit(PoseStack ps, SubmitNodeCollector out, int light, AvatarRenderState s, float yRot, float xRot) {
+              if (!active(s.id) || s.isInvisible) return;
+              PlayerModel m = getParentModel();
+              ModelPart[] parts = {m.head, m.body, m.rightArm, m.leftArm, m.rightLeg, m.leftLeg};
+              for (int i = 0; i < 6; i++) {
+                if (!Config.I.show[i]) continue;
+                float[] b = BOX[i];
+                int c = 0xFF000000 | Config.I.color[i];
+                ps.pushPose();
+                parts[i].translateAndRotate(ps);
+                out.submitCustomGeometry(ps, RenderType.entityCutoutNoCull(WHITE), (pose, v) -> cube(pose, v, b, c, light));
+                ps.popPose();
+              }
+            }
+
+            static void cube(PoseStack.Pose p, VertexConsumer v, float[] b, int c, int l) {
+              float x = b[0]/16, y = b[1]/16, z = b[2]/16, X = b[3]/16, Y = b[4]/16, Z = b[5]/16;
+              quad(p, v, c, l, 0,-1,0, x,y,z, X,y,z, X,y,Z, x,y,Z);
+              quad(p, v, c, l, 0,1,0, x,Y,Z, X,Y,Z, X,Y,z, x,Y,z);
+              quad(p, v, c, l, 0,0,-1, x,Y,z, X,Y,z, X,y,z, x,y,z);
+              quad(p, v, c, l, 0,0,1, x,y,Z, X,y,Z, X,Y,Z, x,Y,Z);
+              quad(p, v, c, l, -1,0,0, x,y,z, x,y,Z, x,Y,Z, x,Y,z);
+              quad(p, v, c, l, 1,0,0, X,Y,z, X,Y,Z, X,y,Z, X,y,z);
+            }
+
+            static void quad(PoseStack.Pose p, VertexConsumer v, int c, int l, float nx, float ny, float nz, float... q) {
+              for (int i = 0; i < 12; i += 3)
+                v.addVertex(p, q[i], q[i+1], q[i+2]).setColor(c).setUv(0, 0)
+                  .setOverlay(OverlayTexture.NO_OVERLAY).setLight(l).setNormal(p, nx, ny, nz);
+            }
+          }
+          EOF
+
+          cat > $J/Menu.java <<'EOF'
+          package vizy.client;
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.client.gui.components.Button;
+          import net.minecraft.client.gui.components.EditBox;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.network.chat.Component;
+
+          public class Menu extends Screen {
+            static final String[] NAMES = {"Kepala", "Badan", "Tangan Kanan", "Tangan Kiri", "Kaki Kanan", "Kaki Kiri"};
+            static final int[] PRESET = {0x1B1B1F, 0xF2F3F3, 0xF5CD30, 0x0D69AC, 0x287F47, 0xC4281C, 0xFF66CC, 0x6B327C};
+
+            public Menu() { super(Component.literal("Vizy Client - Roblox Avatar")); }
+
+            private Button btn(String text, int x, int y, int w, Button.OnPress press) {
+              return addRenderableWidget(Button.builder(Component.literal(text), press).bounds(x, y, w, 20).build());
+            }
+
+            @Override
+            protected void init() {
+              Config c = Config.I;
+              int x = width / 2 - 135, y = 28;
+              for (int i = 0; i < 6; i++, y += 22) {
+                final int n = i;
+                btn(NAMES[i] + ": " + (c.show[i] ? "ON" : "OFF"), x, y, 120, b -> { c.show[n] = !c.show[n]; rebuildWidgets(); });
+                btn("Ganti warna", x + 124, y, 78, b -> {
+                  int k = 0;
+                  for (int j = 0; j < PRESET.length; j++) if (PRESET[j] == c.color[n]) k = j + 1;
+                  c.color[n] = PRESET[k % PRESET.length];
+                  rebuildWidgets();
+                });
+                EditBox hex = new EditBox(font, x + 206, y, 48, 20, Component.literal("hex"));
+                hex.setMaxLength(6);
+                hex.setValue(String.format("%06X", c.color[i]));
+                hex.setResponder(t -> { if (t.matches("[0-9a-fA-F]{6}")) c.color[n] = Integer.parseInt(t, 16); });
+                addRenderableWidget(hex);
+              }
+              btn("Avatar: " + (c.enabled ? "ON" : "OFF"), x, y + 4, 120, b -> { c.enabled = !c.enabled; rebuildWidgets(); });
+              btn("Selesai", x + 124, y + 4, 130, b -> onClose());
+            }
+
+            @Override
+            public void render(GuiGraphics g, int mx, int my, float dt) {
+              super.render(g, mx, my, dt);
+              g.drawCenteredString(font, title, width / 2, 12, 0xFFFFFFFF);
+              for (int i = 0; i < 6; i++)
+                g.fill(width / 2 + 123, 30 + i * 22, width / 2 + 139, 46 + i * 22, 0xFF000000 | Config.I.color[i]);
+            }
+
+            @Override
+            public void removed() { Config.save(); }
+
+            @Override
+            public boolean isPauseScreen() { return false; }
+          }
+          EOF
+
+          cat > $J/mixin/HideBodyMixin.java <<'EOF'
+          package vizy.client.mixin;
+          import net.minecraft.client.renderer.RenderType;
+          import net.minecraft.client.renderer.entity.LivingEntityRenderer;
+          import net.minecraft.client.renderer.entity.state.AvatarRenderState;
+          import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+          import org.spongepowered.asm.mixin.Mixin;
+          import org.spongepowered.asm.mixin.injection.At;
+          import org.spongepowered.asm.mixin.injection.Inject;
+          import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+          import vizy.client.RobloxLayer;
+
+          @Mixin(LivingEntityRenderer.class)
+          public class HideBodyMixin {
+            @Inject(method = "getRenderType", at = @At("HEAD"), cancellable = true)
+            private void hide(LivingEntityRenderState s, boolean visible, boolean translucent, boolean glowing,
+                              CallbackInfoReturnable<RenderType> cir) {
+              if (s instanceof AvatarRenderState a && RobloxLayer.active(a.id)) cir.setReturnValue(null);
+            }
+          }
+          EOF
+
+          python3 - <<'EOF'
+          import zlib, struct
+          def chunk(t, d):
+              return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
+          png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 6, 0, 0, 0)) \
+                + chunk(b'IDAT', zlib.compress(b'\x00\xff\xff\xff\xff')) + chunk(b'IEND', b'')
+          open('src/main/resources/assets/vizyclient/textures/white.png', 'wb').write(png)
+          EOF
+      - run: gradle build --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vizy-client-2.0.0
+          path: build/libs/*.jar
